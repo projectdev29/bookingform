@@ -4,6 +4,7 @@ var Square = require("square");
 const Client = Square.Client;
 const crypto = require("crypto");
 const { insert, findById } = require("../database/mongodbhelper");
+const { checkSubmittedPrice } = require("../pricing/pricecheck");
 
 BigInt.prototype.toJSON = function () {
   return this.toString();
@@ -36,13 +37,9 @@ const createPayment = async (body) => {
       );
       return submission.error;
     }
-    if (
-      !submission.formData ||
-      !submission.formData.price ||
-      !submission.formData.price.totalCost ||
-      submission.formData.price.totalCost < 0
-    ) {
-      return '{"errors": [{"category": "INTERNAL", "code": "INTERNAL", "detail": "Invalid price for the order. Please contact support for assistance."}]}';
+    const priceError = await checkSubmittedPrice(submission);
+    if (priceError) {
+      return priceError;
     }
     const customerResult = await productionCustomersApi.searchCustomers({
       query: { filter: { emailAddress: { exact: body.customer.email } } },

@@ -1,5 +1,6 @@
 var axios = require("axios");
 const { findById } = require("../database/mongodbhelper");
+const { checkSubmittedPrice } = require("../pricing/pricecheck");
 
 const { PAYPAL_CLIENT_ID, PAYPAL_APP_SECRET } = process.env;
 const baseURL = {
@@ -17,13 +18,9 @@ async function createOrder(body) {
       );
       return submission.error;
     }
-    if (
-      !submission.formData ||
-      !submission.formData.price ||
-      !submission.formData.price.totalCost ||
-      submission.formData.price.totalCost < 0
-    ) {
-      return '{"errors": [{"category": "INTERNAL", "code": "INTERNAL", "detail": "Invalid price for the order. Please contact support for assistance."}]}';
+    const priceError = await checkSubmittedPrice(submission);
+    if (priceError) {
+      return priceError;
     }
 
     const accessToken = await generateAccessToken();
