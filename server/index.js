@@ -33,12 +33,14 @@ const {
   createPaymentForGiftCertificate,
   createPaymentForVisaScore,
 } = require("./payments/pay");
-const { validateCoupon, markCouponAsUsed } = require("./coupons/couponhelper");
+const { validateCoupon } = require("./coupons/couponhelper");
 const {
   createOrder,
   capturePayment,
   createOrderForGiftCertificate,
+  getCaptureDetails,
 } = require("./payments/paypal");
+const { fulfillPaidOrder } = require("./orders/fulfillment");
 const {
   activateGiftCertificate,
   insertGiftCertificate,
@@ -92,6 +94,14 @@ app.get("/api/postpayment", (req, res) => {
 
 app.post("/api/pay", async (req, res) => {
   const result = await createPayment(req.body);
+  const payment = result && result.payment;
+  if (payment && payment.status === "COMPLETED") {
+    await fulfillPaidOrder(req.body.submissionId, {
+      provider: "square",
+      paymentId: payment.id,
+      amount: payment.amountMoney ? Number(payment.amountMoney.amount) / 100 : null,
+    });
+  }
   res.status(200).json(result);
 });
 
@@ -222,10 +232,12 @@ app.post("/api/pay-for-visa-score", async (req, res) => {
 });
 
 
+// Orders are now fulfilled by /api/pay and /api/capture-paypal-order once the
+// payment is confirmed. This stays only so pages loaded before that change
+// keep working; it never creates a ticket. Remove once no old pages remain.
 app.post("/api/ticket", async (req, res) => {
-  await markCouponAsUsed(req.body.coupon);
-  const result = createTicket(req.body.submissionId);
-  res.status(200).json(result);
+  console.log("Legacy /api/ticket called for " + req.body.submissionId + "; ignored.");
+  res.status(200).json({});
 });
 
 app.get("/api/coupon", async (req, res) => {
@@ -247,8 +259,41 @@ app.post("/api/create-paypal-order-for-gift-certificate", async (req, res) => {
 // capture payment & store order information or fullfill order
 app.post("/api/capture-paypal-order", async (req, res) => {
   const { orderID } = req.body;
-  const captureData = await capturePayment(orderID);
-  // TODO: store payment information such as the transaction ID
+  let captureData;
+  try {
+    captureData = await capturePayment(orderID);
+  } catch (error) {
+    console.log(
+      "PayPal capture failed for " +
+        orderID +
+        ": " +
+        (error.response ? JSON.stringify(error.response.data) : error.message)
+    );
+    res.status(502).json({
+      errors: [
+        {
+          code: "CAPTURE_FAILED",
+          detail:
+            "We couldn't complete your PayPal payment. If you were charged, please contact support.",
+        },
+      ],
+    });
+    return;
+  }
+
+  const capture = getCaptureDetails(captureData);
+  if (capture.completed && capture.submissionId) {
+    await fulfillPaidOrder(capture.submissionId, capture.payment);
+  } else if (capture.completed && capture.isReservation) {
+    // Created before custom_id was added, so we can't tell which order it is.
+    console.log(
+      "FULFILLMENT FAILED: paid PayPal order " +
+        orderID +
+        " has no order id attached. Fulfill manually."
+    );
+  } else if (!capture.completed) {
+    console.log("PayPal order " + orderID + " captured with status " + captureData.status);
+  }
   res.json(captureData);
 });
 

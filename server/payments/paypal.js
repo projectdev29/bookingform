@@ -3,6 +3,8 @@ const { findById } = require("../database/mongodbhelper");
 const { checkSubmittedPrice } = require("../pricing/pricecheck");
 
 const { PAYPAL_CLIENT_ID, PAYPAL_APP_SECRET } = process.env;
+const RESERVATION_DESCRIPTION = "Reservation - Booking For Visa";
+
 const baseURL = {
   sandbox: "https://api-m.sandbox.paypal.com",
   production: "https://api-m.paypal.com",
@@ -32,7 +34,9 @@ async function createOrder(body) {
         intent: "CAPTURE",
         purchase_units: [
           {
-            description: "Reservation - Booking For Visa",
+            description: RESERVATION_DESCRIPTION,
+            // Ties the PayPal order to our order so capture can fulfill it.
+            custom_id: body.submissionId,
             amount: {
               currency_code: "USD",
               value: submission.formData.price.totalCost.toString(),
@@ -150,11 +154,33 @@ async function capturePayment(orderId) {
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${accessToken}`,
+      // Return the full order, including custom_id and the capture status.
+      Prefer: "return=representation",
     },
   });
 
   //   const data = await response.json();
   return response.data;
+}
+
+// Pulls out what fulfillment needs from a capture response. submissionId is
+// only set for reservation orders created with custom_id; gift certificate
+// orders and orders created before custom_id existed come back without it.
+function getCaptureDetails(captureData) {
+  const unit = captureData && captureData.purchase_units && captureData.purchase_units[0];
+  const capture = unit && unit.payments && unit.payments.captures && unit.payments.captures[0];
+  return {
+    completed:
+      captureData.status === "COMPLETED" && Boolean(capture) && capture.status === "COMPLETED",
+    submissionId: (capture && capture.custom_id) || (unit && unit.custom_id) || null,
+    isReservation: Boolean(unit) && unit.description === RESERVATION_DESCRIPTION,
+    payment: {
+      provider: "paypal",
+      orderId: captureData.id,
+      captureId: capture ? capture.id : null,
+      amount: capture && capture.amount ? Number(capture.amount.value) : null,
+    },
+  };
 }
 
 // generate an access token using client id and app secret
@@ -176,4 +202,9 @@ async function generateAccessToken() {
   return response.data.access_token;
 }
 
-module.exports = { createOrder, createOrderForGiftCertificate, capturePayment };
+module.exports = {
+  createOrder,
+  createOrderForGiftCertificate,
+  capturePayment,
+  getCaptureDetails,
+};

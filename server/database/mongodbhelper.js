@@ -74,6 +74,28 @@ const updatePaymentStatus = async (id, isPaid, collectionName) => {
   return result;
 };
 
+// Atomically marks a paid order as fulfilled. Only the first caller gets
+// claimed: true, so a retried or duplicated payment request can never
+// create a second ticket.
+const claimOrderForFulfillment = async (id, payment) => {
+  let client = await MongoClient.connect(url);
+  const dbo = client.db(process.env.DB_NAME);
+  let result = {};
+  try {
+    const updateResult = await dbo.collection("FormSubmissions").updateOne(
+      { _id: new ObjectId(id), fulfilledAt: { $exists: false } },
+      { $set: { isPaid: true, payment, fulfilledAt: new Date() } }
+    );
+    result = { claimed: updateResult.modifiedCount === 1 };
+  } catch (err) {
+    result = { claimed: false, error: err };
+  }
+  setTimeout(() => {
+    client.close();
+  }, 1000);
+  return result;
+};
+
 const updateCoupon = async (data, id, collectionName) => {
   let client = await MongoClient.connect(url);
   const dbo = client.db(process.env.DB_NAME);
@@ -175,6 +197,7 @@ module.exports = {
   insert,
   update,
   updatePaymentStatus,
+  claimOrderForFulfillment,
   updateCoupon,
   find,
   findById,
